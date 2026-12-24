@@ -1,92 +1,84 @@
-# ragkg: Vector RAG và KG-RAG cơ bản
+# ragkg
 
-Hai pipeline hỏi đáp trên cùng một bộ tài liệu, để so sánh trực tiếp:
+**Two ways to answer questions from documents, side by side.** One searches for similar passages (vector RAG). The other first turns the documents into a knowledge graph and follows its links (KG-RAG). Both use the same nine documents, so you can see where each one helps.
 
-- **Vector RAG**: chia đoạn → embedding → ChromaDB → lấy top-k đoạn gần câu hỏi → LLM trả lời.
-- **KG-RAG**: LLM trích bộ ba (chủ thể, quan hệ, đối tượng) từ từng đoạn → đồ thị tri thức (NetworkX) → tìm thực thể trong câu hỏi → lấy đồ thị con quanh các thực thể đó, kèm đoạn văn gốc → LLM trả về câu trả lời.
+![Python](https://img.shields.io/badge/Python_3.10+-3776AB?style=flat-square&logo=python&logoColor=white)
+![ChromaDB](https://img.shields.io/badge/ChromaDB-vector_store-F97316?style=flat-square)
+![NetworkX](https://img.shields.io/badge/NetworkX-graph-2563EB?style=flat-square)
+[![Tiếng Việt](https://img.shields.io/badge/README-Tiếng_Việt-6B7280?style=flat-square)](README.vi.md)
 
-Không dùng LangChain hay LlamaIndex: mỗi thành phần được viết tay trên thư viện nền để thấy nó làm gì. LLM và embedding hiện dùng Gemini; hai giao diện `LLM` và `Embedder` (`ragkg/protocols.py`) nhỏ nên thay provider chỉ cần viết thêm một lớp.
+```mermaid
+flowchart LR
+    D["Documents"] --> C["Chunks"]
+    C --> E["Embeddings<br/>ChromaDB"]
+    C --> T["Facts found by the LLM<br/>subject, relation, object"]
+    T --> G["Knowledge graph<br/>NetworkX"]
+    Q["Question"] --> E
+    Q --> G
+    E --> V["Closest passages"]
+    G --> K["Linked facts +<br/>source passages"]
+    V --> A1["Vector RAG answer"]
+    K --> A2["KG-RAG answer"]
+```
 
-Khi nào KG-RAG đáng dùng: câu hỏi cần **nối thông tin nằm ở nhiều tài liệu** ("giám đốc của tổ chức tạo ra AlphaGo sinh ở đâu?"). Vector RAG hay lấy được đoạn gần chủ đề nhưng thiếu mắt xích giữa chừng. Với câu hỏi tra cứu trong một đoạn thì vector RAG đủ tốt và rẻ hơn nhiều, vì KG-RAG phải gọi LLM cho mỗi đoạn lúc index.
+There is no LangChain or LlamaIndex: each step is written by hand on basic libraries, so you can read what it does.
 
-## Chạy thử
+## Which one to use
 
-Cần Python ≥ 3.10 và một Gemini API key (https://aistudio.google.com/apikey).
+| Question | Better fit | Why |
+|---|---|---|
+| "When was Alan Turing born?" | Vector RAG | The answer sits in one passage; much cheaper to index |
+| "Where was the head of the organisation that created AlphaGo born?" | KG-RAG | The answer joins facts from several documents |
+
+KG-RAG pays for this up front: it calls the LLM once for every chunk while indexing.
+
+## Run it
+
+You need Python 3.10+ and a [Gemini API key](https://aistudio.google.com/apikey).
 
 ```bash
 python -m venv .venv && source .venv/bin/activate
 pip install -e ".[dev]"
-cp .env.example .env            # điền GEMINI_API_KEY
-
-ragkg index                                       # vector index + knowledge graph
-ragkg ask "Công ty nào đã mua lại tổ chức tạo ra AlphaGo?"
-ragkg ask "..." --mode kg --no-answer             # chỉ xem phần truy hồi, không gọi LLM sinh câu trả lời
-ragkg chat
-ragkg graph                                       # in bộ ba, xuất storage/kg.html
-ragkg eval                                        # so sánh hai pipeline trên eval/questions.jsonl
-pytest                                            # 21 test, không cần key
+cp .env.example .env        # add GEMINI_API_KEY
 ```
 
-`data/` chứa 9 tài liệu ngắn về các nhà nghiên cứu AI (Turing, Hinton, LeCun, Bengio, DeepMind, ...). Muốn dùng tài liệu riêng thì bỏ file `.txt/.md` vào `data/` (dòng đầu `# Tiêu đề` là tiêu đề tài liệu) rồi `ragkg index`.
-
-## Cấu trúc
-
-```
-ragkg/
-  config.py        Settings, đọc từ .env
-  models.py        Chunk, Hit; schema Pydantic cho structured output (Triple, Extraction, Mentions)
-  protocols.py     giao diện LLM / Embedder
-  providers/gemini.py
-  corpus.py        đọc file, chia đoạn theo câu có overlap
-  store.py         bọc ChromaDB; sync tăng dần theo hash nội dung
-  vector_rag.py    pipeline 1
-  graph.py         KnowledgeGraph (MultiDiGraph), chuẩn hóa tên, gộp đỉnh
-  resolve.py       gộp tên viết tắt vào tên đầy đủ
-  extract.py       trích bộ ba bằng LLM, có cache
-  graph_rag.py     pipeline 2: liên kết thực thể, mở rộng đồ thị con, trả lời
-  evaluate.py      đo recall nguồn và độ đúng câu trả lời
-  viz.py, cli.py
-data/  eval/questions.jsonl  tests/
-```
-
-## Thư viện
-
-| Thư viện | Dùng để |
+| Command | What it does |
 |---|---|
-| `google-genai` | sinh văn bản, structured output, embedding |
-| `pydantic` | schema cho kết quả trích xuất; Gemini ép đầu ra theo schema nên không phải tự parse JSON |
-| `chromadb` | vector DB (HNSW, cosine), lưu đĩa |
-| `networkx` | cấu trúc đồ thị và duyệt BFS |
-| `pyvis` | xem đồ thị trong trình duyệt |
-| `python-dotenv`, `pytest` | cấu hình, test |
+| `ragkg index` | Builds the vector index and the graph |
+| `ragkg ask "..."` | Asks a question |
+| `ragkg ask "..." --mode kg --no-answer` | Shows only what the graph finds |
+| `ragkg chat` | Asks several questions in a row |
+| `ragkg graph` | Prints the facts and writes the graph to `storage/kg.html` |
+| `ragkg eval` | Compares both pipelines on 10 questions |
+| `pytest` | 21 tests, no key needed |
 
-## Một số quyết định thiết kế
+The sample documents in `data/` are in Vietnamese and cover AI researchers such as Turing, Hinton and LeCun. To use your own, put `.txt` or `.md` files there and index again.
 
-- **Index tăng dần.** Mỗi đoạn lưu hash nội dung (kèm tên model embedding và số chiều); `ragkg index` lần sau chỉ embed đoạn mới hoặc đã sửa và xóa đoạn đã biến mất. Kết quả trích bộ ba được cache theo hash đoạn + model + phiên bản prompt, nên sửa một file chỉ tốn lời gọi LLM cho đoạn đổi. `--fresh` bỏ cache.
-- **Tiêu đề đi cùng đoạn.** Tiêu đề tài liệu được ghép vào văn bản khi embedding và đưa vào prompt trích xuất, để đoạn chỉ viết "Ông ..." vẫn gắn đúng chủ thể.
-- **Chuẩn hóa tiếng Việt.** Khóa thực thể qua NFC + casefold, vì cùng một chữ có dấu có thể được mã hóa dựng sẵn hoặc dấu rời, và hai dạng đó không bằng nhau khi so chuỗi.
-- **Liên kết thực thể 3 tầng** (`GraphRAG.link`): tên/bí danh xuất hiện nguyên văn (ưu tiên cụm dài, nên "Giải Turing" không bị khớp nhầm thành "Alan Turing"); rồi các cụm LLM tách ra khớp chính xác; cuối cùng mới tới embedding với ngưỡng cosine.
-- **Gộp tên viết tắt** (`resolve.py`): "Hinton" gộp vào "Geoffrey Hinton" khi là ứng viên duy nhất và loại thực thể không mâu thuẫn. Có chủ đích bỏ qua trường hợp mơ hồ ("Turing" có thể là người hoặc giải thưởng).
-- **Mở rộng đồ thị con có kiểm soát.** BFS hai chiều tới `KG_HOPS` bước; đỉnh có hơn `KG_HUB_LIMIT` cạnh không được mở rộng tiếp, để một đỉnh phổ biến không kéo cả đồ thị vào prompt. Cạnh gần gốc và có nhiều bằng chứng được xếp trước khi cắt theo `KG_MAX_FACTS`.
-- **Đưa cả đoạn văn gốc** của các bộ ba vào prompt, không chỉ bộ ba, vì bộ ba làm mất sắc thái và chi tiết. Mỗi sự kiện vẫn truy ngược được về đoạn nguồn.
+## Choices worth knowing
 
-## Đánh giá
+- **Only new text is processed.** Chunks and extracted facts are cached by content, so editing one file costs only the changed chunks.
+- **Names are matched in three steps:** the exact name in the question, then names the LLM picks out, then embeddings as a last resort.
+- **Short names are merged with care.** "Hinton" becomes "Geoffrey Hinton" only when there is a single candidate.
+- **Popular nodes do not flood the prompt.** The search does not expand past nodes with too many links.
+- **Source passages travel with the facts,** so every answer can be traced back.
 
-`ragkg eval` chạy 10 câu trong `eval/questions.jsonl` (1, 2 và 3 tài liệu cần ghép) qua cả hai pipeline và in theo nhóm:
+## Results and limits
 
-- **recall nguồn**: tỉ lệ file cần thiết có trong phần truy hồi của pipeline. Không cần LLM chấm.
-- **đúng**: câu trả lời có chứa các cụm đáp án (so khớp chuỗi, không phân biệt hoa thường).
+**No results are published yet.** `ragkg eval` has not been run against the real Gemini API. It measures whether the needed files were found and whether the answer contains the expected words; ten questions show a trend, not a proof.
 
-Bộ 10 câu này chỉ đủ để thấy xu hướng, không đủ để kết luận thống kê. Chưa có kết quả công bố trong repo vì chưa chạy với Gemini thật khi viết README này; hãy chạy `ragkg eval` và xem `storage/eval.json`.
+- The graph is only as good as the facts the LLM extracts, and relation names can vary.
+- Merging by name can still join two different things. Turn it off with `ALIAS_MERGE=false`.
+- There is no reranking, keyword search or chat memory.
+- The tests use a fake provider; the Gemini calls themselves are not tested.
 
-## Hạn chế
+## Files
 
-- Chất lượng KG phụ thuộc vào bước trích bộ ba của LLM. Tên quan hệ sinh tự do nên có thể lệch ("sinh_tại" và "sinh_ra_tại"); prompt chỉ gợi ý bộ từ vựng chứ không ép.
-- Gộp thực thể là heuristic theo tên: hai thực thể khác nhau, cùng loại, tên lồng nhau (như "Google" và "Google DeepMind") vẫn có thể bị gộp. Tắt bằng `ALIAS_MERGE=false`.
-- Mỗi lần index kèm đổi tài liệu, đồ thị được dựng lại từ cache; chưa cập nhật tăng dần từng đỉnh.
-- Chunking theo ký tự, không theo token; chưa có reranking, hybrid search (BM25) hay lịch sử hội thoại.
-- Lớp gọi Gemini thật (`providers/gemini.py`) chưa có test tự động; test dùng provider giả.
+| Path | Content |
+|---|---|
+| `ragkg/vector_rag.py` | Pipeline 1 |
+| `ragkg/graph_rag.py`, `graph.py`, `extract.py`, `resolve.py` | Pipeline 2: graph, extraction, name merging |
+| `ragkg/providers/gemini.py` | The LLM and embeddings; add a class here to use another provider |
+| `ragkg/evaluate.py`, `eval/questions.jsonl` | The comparison |
+| `data/`, `tests/` | Sample documents, tests |
 
-## Hướng phát triển
-
-Lưu đồ thị trong Neo4j và truy vấn bằng Cypher; hybrid search + reranking cho vector RAG; phát hiện cộng đồng và tóm tắt kiểu GraphRAG của Microsoft cho câu hỏi tổng quan; mở rộng bộ đánh giá và dùng LLM làm giám khảo.
+The design is described in more detail in the [Vietnamese README](README.vi.md).
